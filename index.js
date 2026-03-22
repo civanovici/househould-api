@@ -78,7 +78,7 @@ await app.register(swagger, {
     info: {
       title: 'Household API',
       description: [
-        'Shared household data API accessible by mira (orin-nas) and ori (jetson-orin-nano) agents.',
+        'Shared household data API for AI agents.',
         '',
         '**Auth:** All endpoints except `/health` and `/docs` require a Bearer token.',
         '```',
