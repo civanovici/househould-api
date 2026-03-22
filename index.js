@@ -88,8 +88,8 @@ await app.register(swagger, {
       version: '1.0.0',
     },
     servers: [
-      { url: 'https://orin-nas.tail5bd72f.ts.net:8400', description: 'Tailnet (mira & ori)' },
-      { url: 'http://127.0.0.1:8400', description: 'Localhost' },
+      ...(process.env.PUBLIC_URL ? [{ url: process.env.PUBLIC_URL, description: 'Tailnet (mira & ori)' }] : []),
+      { url: `http://127.0.0.1:${PORT}`, description: 'Localhost' },
     ],
     components: {
       securitySchemes: {
