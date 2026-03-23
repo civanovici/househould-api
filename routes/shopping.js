@@ -1,148 +1,367 @@
-// Module-level schema constants
-const ShoppingItem = {
-  type: 'object',
-  properties: {
-    id:         { type: 'integer', examples: [1] },
-    name:       { type: 'string',  examples: ['Milk'] },
-    quantity:   { type: ['string', 'null'], examples: ['2L'] },
-    checked:    { type: 'integer', enum: [0, 1], description: '0 = unchecked, 1 = checked' },
-    created_at: { type: 'string',  examples: ['2026-03-22 10:00:00'] },
-    updated_at: { type: 'string',  examples: ['2026-03-22 10:00:00'] },
-  },
+function titleToSlug(title) {
+  return title
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
 }
 
-const NotFound = { type: 'object', properties: { error: { type: 'string' } } }
-const Deleted  = { type: 'object', properties: { deleted: { type: 'integer' } } }
+function rowToList(row) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    visibility: row.visibility,
+    isDefault: row.is_default === 1,
+    owner:
+      row.visibility === 'private' && row.owner_sender_id
+        ? { senderId: row.owner_sender_id, senderName: row.owner_sender_name ?? null }
+        : null,
+    itemCounts: {
+      total: (row.unchecked_count ?? 0) + (row.checked_count ?? 0),
+      unchecked: row.unchecked_count ?? 0,
+      checked: row.checked_count ?? 0,
+    },
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function rowToItem(row) {
+  return {
+    id: row.id,
+    text: row.text,
+    checked: row.checked === 1,
+    note: row.note ?? null,
+    price: row.price ?? null,
+    addedBy:
+      row.added_by_sender_id
+        ? { senderId: row.added_by_sender_id, senderName: row.added_by_sender_name ?? null }
+        : null,
+    checkedAt: row.checked_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
 
 export default async function shopping(app, opts) {
-  opts.db.exec(`
-    CREATE TABLE IF NOT EXISTS shopping_items (
-      id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      name       TEXT    NOT NULL,
-      quantity   TEXT,
-      checked    INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT    NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
+  const db = opts.db
+
+  // --- DDL ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS shopping_lists (
+      id                TEXT PRIMARY KEY,
+      slug              TEXT UNIQUE NOT NULL,
+      title             TEXT NOT NULL,
+      visibility        TEXT NOT NULL CHECK(visibility IN ('shared', 'private')),
+      is_default        INTEGER NOT NULL DEFAULT 0,
+      owner_sender_id   TEXT,
+      owner_sender_name TEXT,
+      created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `)
 
-  const db = opts.db
-  const q = {
-    list:   db.prepare('SELECT * FROM shopping_items ORDER BY checked ASC, created_at DESC, id DESC'),
-    get:    db.prepare('SELECT * FROM shopping_items WHERE id = ?'),
-    insert: db.prepare('INSERT INTO shopping_items (name, quantity) VALUES (@name, @quantity)'),
-    update: db.prepare(`
-      UPDATE shopping_items
-      SET name = COALESCE(@name, name),
-          quantity = COALESCE(@quantity, quantity),
-          checked = COALESCE(@checked, checked),
-          updated_at = datetime('now')
-      WHERE id = @id
-    `),
-    delete: db.prepare('DELETE FROM shopping_items WHERE id = ?'),
-    clear:  db.prepare('DELETE FROM shopping_items WHERE checked = 1'),
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS shopping_items (
+      id                   TEXT PRIMARY KEY,
+      list_id              TEXT NOT NULL REFERENCES shopping_lists(id),
+      text                 TEXT NOT NULL,
+      checked              INTEGER NOT NULL DEFAULT 0,
+      note                 TEXT,
+      price                TEXT,
+      checked_at           TEXT,
+      added_by_sender_id   TEXT,
+      added_by_sender_name TEXT,
+      created_at           TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at           TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `)
+
+  // Migrate old schema: drop and recreate if old 'name' column exists
+  const itemCols = db.prepare('PRAGMA table_info(shopping_items)').all()
+  if (itemCols.some((c) => c.name === 'name')) {
+    db.exec('DROP TABLE shopping_items')
+    db.exec(`
+      CREATE TABLE shopping_items (
+        id                   TEXT PRIMARY KEY,
+        list_id              TEXT NOT NULL REFERENCES shopping_lists(id),
+        text                 TEXT NOT NULL,
+        checked              INTEGER NOT NULL DEFAULT 0,
+        note                 TEXT,
+        price                TEXT,
+        checked_at           TEXT,
+        added_by_sender_id   TEXT,
+        added_by_sender_name TEXT,
+        created_at           TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at           TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    `)
   }
 
-  app.get('/shopping', {
-    schema: {
-      tags: ['shopping'],
-      summary: 'List all items',
-      description: 'Returns all shopping list items. Unchecked items appear first.',
-      response: { 200: { type: 'array', items: ShoppingItem } },
-    },
-  }, async () => q.list.all())
+  // Seed default household list if empty
+  const countRow = db.prepare('SELECT COUNT(*) as cnt FROM shopping_lists').get()
+  if (countRow.cnt === 0) {
+    db.prepare(
+      `INSERT INTO shopping_lists (id, slug, title, visibility, is_default)
+       VALUES ('list_household', 'household', 'Household', 'shared', 1)`
+    ).run()
+  }
 
-  app.post('/shopping', {
+  // --- Prepared statements ---
+  const q = {}
+
+  q.listLists = db.prepare(`
+    SELECT
+      l.*,
+      (SELECT COUNT(*) FROM shopping_items WHERE list_id = l.id AND checked = 0) AS unchecked_count,
+      (SELECT COUNT(*) FROM shopping_items WHERE list_id = l.id AND checked = 1) AS checked_count
+    FROM shopping_lists l
+    ORDER BY l.is_default DESC, l.created_at ASC
+  `)
+
+  q.listListsFiltered = db.prepare(`
+    SELECT
+      l.*,
+      (SELECT COUNT(*) FROM shopping_items WHERE list_id = l.id AND checked = 0) AS unchecked_count,
+      (SELECT COUNT(*) FROM shopping_items WHERE list_id = l.id AND checked = 1) AS checked_count
+    FROM shopping_lists l
+    WHERE l.visibility = ?
+    ORDER BY l.is_default DESC, l.created_at ASC
+  `)
+
+  q.getList = db.prepare(`
+    SELECT
+      l.*,
+      (SELECT COUNT(*) FROM shopping_items WHERE list_id = l.id AND checked = 0) AS unchecked_count,
+      (SELECT COUNT(*) FROM shopping_items WHERE list_id = l.id AND checked = 1) AS checked_count
+    FROM shopping_lists l
+    WHERE l.id = ?
+  `)
+
+  q.getListBySlug = db.prepare('SELECT * FROM shopping_lists WHERE slug = ?')
+
+  q.insertList = db.prepare(`
+    INSERT INTO shopping_lists (id, slug, title, visibility, is_default, owner_sender_id, owner_sender_name)
+    VALUES (@id, @slug, @title, @visibility, @is_default, @owner_sender_id, @owner_sender_name)
+  `)
+
+  q.clearDefault = db.prepare(`
+    UPDATE shopping_lists SET is_default = 0
+    WHERE visibility = ? AND id != ?
+  `)
+
+  q.updateList = db.prepare(`
+    UPDATE shopping_lists
+    SET
+      slug              = COALESCE(@slug, slug),
+      title             = COALESCE(@title, title),
+      visibility        = COALESCE(@visibility, visibility),
+      is_default        = COALESCE(@is_default, is_default),
+      owner_sender_id   = COALESCE(@owner_sender_id, owner_sender_id),
+      owner_sender_name = COALESCE(@owner_sender_name, owner_sender_name),
+      updated_at        = datetime('now')
+    WHERE id = @id
+  `)
+
+  q.getItems = db.prepare(`
+    SELECT * FROM shopping_items WHERE list_id = ? ORDER BY checked ASC, created_at ASC
+  `)
+
+  q.getItemsUnchecked = db.prepare(`
+    SELECT * FROM shopping_items WHERE list_id = ? AND checked = 0 ORDER BY created_at ASC
+  `)
+
+  // --- Routes ---
+
+  // GET /shopping-lists
+  app.get('/shopping-lists', {
     schema: {
       tags: ['shopping'],
-      summary: 'Add an item',
-      body: {
+      summary: 'List all shopping lists',
+      querystring: {
         type: 'object',
-        required: ['name'],
         properties: {
-          name:     { type: 'string', minLength: 1, examples: ['Butter'] },
-          quantity: { type: 'string', examples: ['250g'] },
+          actorId:         { type: 'string' },
+          visibility:      { type: 'string' },
+          includeArchived: { type: 'string' },
         },
       },
-      response: {
-        201: ShoppingItem,
+    },
+  }, async (req, reply) => {
+    const { visibility } = req.query ?? {}
+    let rows
+    if (visibility === 'shared' || visibility === 'private') {
+      rows = q.listListsFiltered.all(visibility)
+    } else {
+      rows = q.listLists.all()
+    }
+    return reply.code(200).send({ lists: rows.map(rowToList) })
+  })
+
+  // POST /shopping-lists
+  app.post('/shopping-lists', {
+    schema: {
+      tags: ['shopping'],
+      summary: 'Create a shopping list',
+      body: {
+        type: 'object',
+        required: ['title', 'visibility'],
+        properties: {
+          title:      { type: 'string', minLength: 1 },
+          slug:       { type: 'string' },
+          visibility: { type: 'string', enum: ['shared', 'private'] },
+          makeDefault: { type: 'boolean' },
+          actor: {
+            type: 'object',
+            properties: {
+              senderId:   { type: 'string' },
+              senderName: { type: 'string' },
+            },
+          },
+        },
       },
     },
   }, async (req, reply) => {
-    const { name, quantity = null } = req.body
-    const trimmed = name.trim()
-    if (!trimmed) return reply.code(400).send({ error: 'name must not be blank' })
-    const result = q.insert.run({ name: trimmed, quantity })
-    return reply.code(201).send(q.get.get(result.lastInsertRowid))
+    const { title, slug: explicitSlug, visibility, makeDefault, actor } = req.body
+    const slug = explicitSlug ?? titleToSlug(title)
+    const id = `list_${slug}`
+    const is_default = makeDefault ? 1 : 0
+    const owner_sender_id = actor?.senderId ?? null
+    const owner_sender_name = actor?.senderName ?? null
+
+    // Check slug conflict
+    const existing = q.getListBySlug.get(slug)
+    if (existing) {
+      return reply.code(400).send({
+        error: 'validation_error',
+        message: 'A list with that slug already exists.',
+      })
+    }
+
+    try {
+      if (makeDefault) {
+        q.clearDefault.run(visibility, id)
+      }
+      q.insertList.run({ id, slug, title, visibility, is_default, owner_sender_id, owner_sender_name })
+    } catch (err) {
+      if (err.code === 'SQLITE_CONSTRAINT_UNIQUE' || err.message?.includes('UNIQUE')) {
+        return reply.code(400).send({
+          error: 'validation_error',
+          message: 'A list with that slug already exists.',
+        })
+      }
+      throw err
+    }
+
+    const row = q.getList.get(id)
+    const list = { ...rowToList(row), items: [] }
+    return reply.code(201).send({ list })
   })
 
-  app.patch('/shopping/:id', {
+  // GET /shopping-lists/:listId
+  app.get('/shopping-lists/:listId', {
     schema: {
       tags: ['shopping'],
-      summary: 'Update an item',
-      description: 'Partial update — only provided fields are changed. Use `checked: true` to tick an item.',
+      summary: 'Get a shopping list with its items',
       params: {
         type: 'object',
-        properties: { id: { type: 'integer' } },
+        properties: { listId: { type: 'string' } },
+      },
+      querystring: {
+        type: 'object',
+        properties: {
+          includeChecked: { type: 'string' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const { listId } = req.params
+    const { includeChecked } = req.query ?? {}
+
+    const row = q.getList.get(listId)
+    if (!row) {
+      return reply.code(404).send({ error: 'list_not_found', message: `List '${listId}' not found.` })
+    }
+
+    let items
+    if (includeChecked === 'false') {
+      items = q.getItemsUnchecked.all(listId).map(rowToItem)
+    } else {
+      items = q.getItems.all(listId).map(rowToItem)
+    }
+
+    const list = { ...rowToList(row), items }
+    return reply.code(200).send({ list })
+  })
+
+  // PATCH /shopping-lists/:listId
+  app.patch('/shopping-lists/:listId', {
+    schema: {
+      tags: ['shopping'],
+      summary: 'Update a shopping list',
+      params: {
+        type: 'object',
+        properties: { listId: { type: 'string' } },
       },
       body: {
         type: 'object',
         properties: {
-          name:     { type: 'string', minLength: 1 },
-          quantity: { type: 'string' },
-          checked:  { type: 'boolean' },
+          title:      { type: 'string' },
+          slug:       { type: 'string' },
+          visibility: { type: 'string', enum: ['shared', 'private'] },
+          isDefault:  { type: 'boolean' },
         },
       },
-      response: {
-        200: ShoppingItem,
-        404: NotFound,
-      },
     },
   }, async (req, reply) => {
-    const id = parseInt(req.params.id, 10)
-    const item = q.get.get(id)
-    if (!item) return reply.code(404).send({ error: 'Not found' })
+    const { listId } = req.params
+    const { title, slug, visibility, isDefault } = req.body ?? {}
 
-    const { name = null, quantity = null, checked = null } = req.body
-    q.update.run({
-      id,
-      name: name?.trim() ?? null,
-      quantity,
-      checked: checked === null ? null : (checked ? 1 : 0),
-    })
-    return q.get.get(id)
-  })
+    const existing = q.getList.get(listId)
+    if (!existing) {
+      return reply.code(404).send({ error: 'list_not_found', message: `List '${listId}' not found.` })
+    }
 
-  app.delete('/shopping/:id', {
-    schema: {
-      tags: ['shopping'],
-      summary: 'Delete an item',
-      params: {
-        type: 'object',
-        properties: { id: { type: 'integer' } },
-      },
-      response: {
-        204: { type: 'null', description: 'Deleted' },
-        404: NotFound,
-      },
-    },
-  }, async (req, reply) => {
-    const id = parseInt(req.params.id, 10)
-    const item = q.get.get(id)
-    if (!item) return reply.code(404).send({ error: 'Not found' })
-    q.delete.run(id)
-    return reply.code(204).send()
-  })
+    // Check slug conflict if slug is being changed
+    if (slug !== undefined && slug !== existing.slug) {
+      const conflict = q.getListBySlug.get(slug)
+      if (conflict) {
+        return reply.code(400).send({
+          error: 'validation_error',
+          message: 'A list with that slug already exists.',
+        })
+      }
+    }
 
-  app.delete('/shopping/checked', {
-    schema: {
-      tags: ['shopping'],
-      summary: 'Clear all checked items',
-      description: 'Bulk-deletes every item that has been checked off.',
-      response: { 200: Deleted },
-    },
-  }, async () => {
-    const result = q.clear.run()
-    return { deleted: result.changes }
+    // If making default, clear others first
+    if (isDefault === true) {
+      const vis = visibility ?? existing.visibility
+      q.clearDefault.run(vis, listId)
+    }
+
+    try {
+      q.updateList.run({
+        id: listId,
+        slug: slug ?? null,
+        title: title ?? null,
+        visibility: visibility ?? null,
+        is_default: isDefault === true ? 1 : isDefault === false ? 0 : null,
+        owner_sender_id: null,
+        owner_sender_name: null,
+      })
+    } catch (err) {
+      if (err.code === 'SQLITE_CONSTRAINT_UNIQUE' || err.message?.includes('UNIQUE')) {
+        return reply.code(400).send({
+          error: 'validation_error',
+          message: 'A list with that slug already exists.',
+        })
+      }
+      throw err
+    }
+
+    const updated = q.getList.get(listId)
+    const list = rowToList(updated)
+    return reply.code(200).send({ list })
   })
 }

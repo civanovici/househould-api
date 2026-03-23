@@ -24,6 +24,7 @@ if (Object.keys(TOKENS).some(t => !t)) {
 
 const db = new Database(join(__dirname, 'data', 'household.db'))
 db.pragma('journal_mode = WAL')
+db.pragma('foreign_keys = ON')
 
 // --- Server ---
 
