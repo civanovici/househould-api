@@ -5,9 +5,9 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/home/orin/household-api
-ExecStart=/usr/bin/node index.js
-Restart=on-failure
-RestartSec=5
+ExecStart=/usr/bin/node --watch index.js
+Restart=always
+RestartSec=1
 
 EnvironmentFile=/home/orin/household-api/.env
 
