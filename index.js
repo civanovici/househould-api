@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import shopping from './routes/shopping.js'
+import recipes from './routes/recipes.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PORT = parseInt(process.env.PORT ?? '8400', 10)
@@ -58,6 +59,7 @@ await app.register(swagger, {
     tags: [
       { name: 'meta',     description: 'Health & status' },
       { name: 'shopping', description: 'Shared shopping list' },
+      { name: 'recipes',  description: 'Food recipes — storage and search' },
     ],
   },
 })
@@ -68,6 +70,7 @@ await app.register(swaggerUi, {
 })
 
 await app.register(shopping, { db })
+await app.register(recipes, { db })
 
 // Auth — skip /health and /docs/*
 app.addHook('onRequest', (req, reply, done) => {
