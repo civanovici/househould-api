@@ -443,63 +443,78 @@ describe('extractFromUrl', () => {
     expect(options).toBeDefined()
     expect(options.signal).toBeInstanceOf(AbortSignal)
   })
+
+  it('logs fetch start and fetch done summaries when a logger is provided', async () => {
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get(name) {
+          if (name === 'content-length') return '1234'
+          if (name === 'content-type') return 'text/html'
+          return null
+        },
+      },
+      text: async () => schemaHtml,
+    }))
+    const entries = []
+    const logger = {
+      info(obj, msg) { entries.push({ level: 'info', obj, msg }) },
+      warn(obj, msg) { entries.push({ level: 'warn', obj, msg }) },
+      error(obj, msg) { entries.push({ level: 'error', obj, msg }) },
+    }
+
+    await extractFromUrl('https://example.com/recipe', { logger })
+
+    expect(entries.some((entry) => entry.obj?.event === 'recipes.extract.website.fetch_start')).toBe(true)
+    expect(entries.some((entry) => entry.obj?.event === 'recipes.extract.website.fetch_done')).toBe(true)
+  })
+
+  it('logs the fallback parse path when JSON-LD is absent', async () => {
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      status: 200,
+      headers: { get() { return null } },
+      text: async () => fallbackHtml,
+    }))
+    const entries = []
+    const logger = {
+      info(obj, msg) { entries.push({ level: 'info', obj, msg }) },
+      warn(obj, msg) { entries.push({ level: 'warn', obj, msg }) },
+      error(obj, msg) { entries.push({ level: 'error', obj, msg }) },
+    }
+
+    await extractFromUrl('https://example.com/fallback', { logger })
+
+    expect(entries.some((entry) => entry.obj?.event === 'recipes.extract.website.parse_fallback')).toBe(true)
+  })
+
+  it('logs validation failure details when extracted data is incomplete', async () => {
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      status: 200,
+      headers: { get() { return null } },
+      text: async () => noRecipeHtml,
+    }))
+    const entries = []
+    const logger = {
+      info(obj, msg) { entries.push({ level: 'info', obj, msg }) },
+      warn(obj, msg) { entries.push({ level: 'warn', obj, msg }) },
+      error(obj, msg) { entries.push({ level: 'error', obj, msg }) },
+    }
+
+    const result = await extractFromUrl('https://example.com/no-recipe', { logger })
+
+    expect(result.ok).toBe(false)
+    expect(entries.some((entry) => entry.obj?.event === 'recipes.extract.website.validation_failed')).toBe(true)
+  })
 })
 
 // ---------------------------------------------------------------------------
-// POST /recipes/extract — YouTube stub
+// POST /recipes/extract — input validation
 // ---------------------------------------------------------------------------
 
-describe('POST /recipes/extract — YouTube stub', () => {
-  it('returns 422 with error=extraction_failed for a youtube.com URL', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://www.youtube.com/watch?v=abc123' },
-    })
-
-    expect(res.statusCode).toBe(422)
-    const body = res.json()
-    expect(body.error).toBe('extraction_failed')
-    expect(body.message).toBe('YouTube extraction is not yet supported.')
-  })
-
-  it('returns 422 for a youtu.be short URL', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://youtu.be/abc123' },
-    })
-
-    expect(res.statusCode).toBe(422)
-  })
-
-  it('does not call fetch when sourceType is youtube (auto-detected)', async () => {
-    const fetchSpy = vi.fn()
-    vi.stubGlobal('fetch', fetchSpy)
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://www.youtube.com/watch?v=abc123' },
-    })
-
-    // Route must exist (not 404) and fetch must not be called
-    expect(res.statusCode).not.toBe(404)
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it('returns 422 when sourceType is explicitly set to "youtube"', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe', sourceType: 'youtube' },
-    })
-
-    expect(res.statusCode).toBe(422)
-    expect(res.json().error).toBe('extraction_failed')
-    expect(res.json().message).toBe('YouTube extraction is not yet supported.')
-  })
-
+describe('POST /recipes/extract — input validation', () => {
   it('returns 400 with error=invalid_request when url is missing', async () => {
     const res = await app.inject({
       method: 'POST',
@@ -520,234 +535,6 @@ describe('POST /recipes/extract — YouTube stub', () => {
 
     expect(res.statusCode).toBe(400)
     expect(res.json().error).toBe('invalid_request')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// POST /recipes/extract — duplicate detection
-// ---------------------------------------------------------------------------
-
-describe('POST /recipes/extract — duplicate detection', () => {
-  it('returns 409 with error=duplicate and existingId when same URL was already saved', async () => {
-    const savedRecipe = saveRecipe(db, {
-      ...extractionValidPayload,
-      metadata: {
-        sourceType: 'website',
-        sourceUrl: 'https://example.com/recipe',
-        extractor: 'website-v1',
-        extractedAt: new Date().toISOString(),
-      },
-    })
-
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe' },
-    })
-
-    expect(res.statusCode).toBe(409)
-    const body = res.json()
-    expect(body.error).toBe('duplicate')
-    expect(body.existingId).toBe(savedRecipe.id)
-  })
-
-  it('duplicate check is case-insensitive (uppercase URL matches lowercase stored)', async () => {
-    saveRecipe(db, {
-      ...extractionValidPayload,
-      metadata: {
-        sourceType: 'website',
-        sourceUrl: 'https://example.com/recipe',
-        extractor: 'website-v1',
-        extractedAt: new Date().toISOString(),
-      },
-    })
-
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'HTTPS://EXAMPLE.COM/RECIPE' },
-    })
-
-    expect(res.statusCode).toBe(409)
-  })
-
-  it('does not return 409 for a different URL on the same domain', async () => {
-    saveRecipe(db, {
-      ...extractionValidPayload,
-      title: 'Recipe One',
-      titlu: 'Recipe One',
-      metadata: {
-        sourceType: 'website',
-        sourceUrl: 'https://example.com/recipe-one',
-        extractor: 'website-v1',
-        extractedAt: new Date().toISOString(),
-      },
-    })
-
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe-two' },
-    })
-
-    // Route must exist (not 404) and must not be a conflict
-    expect(res.statusCode).not.toBe(404)
-    expect(res.statusCode).not.toBe(409)
-  })
-})
-
-// ---------------------------------------------------------------------------
-// POST /recipes/extract — website extraction happy path
-// ---------------------------------------------------------------------------
-
-describe('POST /recipes/extract — website extraction happy path', () => {
-  it('returns 201 with correct shape on successful extraction', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/garlic-pasta' },
-    })
-
-    expect(res.statusCode).toBe(201)
-    const body = res.json()
-    expect(typeof body.id).toBe('string')
-    expect(body.id.length).toBeGreaterThan(0)
-    expect(typeof body.title).toBe('string')
-    expect(body.title.length).toBeGreaterThan(0)
-    expect(body.titlu).toBe(body.title)
-    expect(body.review.status).toBe('accepted')
-    expect(body.metadata.sourceType).toBe('website')
-    expect(body.metadata.sourceUrl).toBe('https://example.com/garlic-pasta')
-    expect(body.metadata.extractor).toBe('website-v1')
-    expect(typeof body.metadata.extractedAt).toBe('string')
-    // Summary shape — must NOT include these fields
-    expect(body).not.toHaveProperty('ingredients')
-    expect(body).not.toHaveProperty('ingrediente')
-    expect(body).not.toHaveProperty('steps')
-    expect(body).not.toHaveProperty('timestamps')
-  })
-
-  it('saves the recipe to the database', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/garlic-pasta' },
-    })
-
-    expect(res.statusCode).toBe(201)
-    const { id } = res.json()
-    const row = db.prepare('SELECT * FROM recipes WHERE id = ?').get(id)
-    expect(row).toBeDefined()
-  })
-
-  it('auto-detects website sourceType when not specified', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe' },
-    })
-
-    expect(res.statusCode).toBe(201)
-  })
-
-  it('respects explicit sourceType=website', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => schemaHtml,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe', sourceType: 'website' },
-    })
-
-    expect(res.statusCode).toBe(201)
-  })
-})
-
-// ---------------------------------------------------------------------------
-// POST /recipes/extract — extraction failures
-// ---------------------------------------------------------------------------
-
-describe('POST /recipes/extract — extraction failures', () => {
-  it('returns 422 when fetch throws a network error', async () => {
-    vi.stubGlobal('fetch', async () => {
-      throw new Error('ECONNREFUSED')
-    })
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe' },
-    })
-
-    expect(res.statusCode).toBe(422)
-    const body = res.json()
-    expect(body.error).toBe('extraction_failed')
-    expect(body.message).toBe('Could not extract recipe from this URL.')
-  })
-
-  it('returns 422 when server returns non-2xx status', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: false,
-      status: 404,
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe' },
-    })
-
-    expect(res.statusCode).toBe(422)
-    expect(res.json().error).toBe('extraction_failed')
-  })
-
-  it('returns 422 when page is fetched but contains no recipe structure', async () => {
-    vi.stubGlobal('fetch', async () => ({
-      ok: true,
-      text: async () => '<html><body><p>blog post</p></body></html>',
-    }))
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/recipes/extract',
-      payload: { url: 'https://example.com/recipe' },
-    })
-
-    expect(res.statusCode).toBe(422)
-    expect(res.json().error).toBe('extraction_failed')
   })
 })
 

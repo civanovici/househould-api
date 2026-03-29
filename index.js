@@ -6,10 +6,13 @@ import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import shopping from './routes/shopping.js'
 import recipes from './routes/recipes.js'
+import { ensureActiveLogAlias, getAgentLoggerBindings } from './lib/logging.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const LOG_DIR = join(__dirname, 'data', 'logs')
 const PORT = parseInt(process.env.PORT ?? '8400', 10)
+
+ensureActiveLogAlias(LOG_DIR)
 
 // token → agent name
 const TOKENS = {
@@ -31,6 +34,12 @@ db.pragma('foreign_keys = ON')
 // --- Server ---
 
 const app = Fastify({
+  childLoggerFactory(logger, bindings, opts, rawReq) {
+    return logger.child({
+      ...bindings,
+      ...getAgentLoggerBindings(rawReq.headers.authorization, TOKENS),
+    }, opts)
+  },
   logger: {
     level: process.env.LOG_LEVEL ?? 'info',
     transport: {
@@ -46,6 +55,7 @@ const app = Fastify({
             frequency: 'daily',
             limit: { count: 7 },
             mkdir: true,
+            symlink: true,
           },
         },
       ],
@@ -92,7 +102,7 @@ await app.register(swaggerUi, {
 })
 
 await app.register(shopping, { db })
-await app.register(recipes, { db })
+await app.register(recipes, { db, startExtractionWorker: true })
 
 // Auth — skip /health and /docs/*
 app.addHook('onRequest', (req, reply, done) => {

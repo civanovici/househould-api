@@ -2,6 +2,7 @@ import { rowToRecipe, scoreRecipesByIngredients, saveRecipe, slugify } from '../
 import { extractFromUrl } from '../lib/recipe-extractor.js'
 import { extractFromVideo } from '../lib/video-extractor.js'
 import { logExtractEvent, summarizeDraft, summarizeError } from '../lib/extract-logging.js'
+import { processClaimedRecipeExtractionJob } from '../lib/recipe-extraction-executor.js'
 import {
   createQueuedRecipeExtractionJob,
   getRecipeExtractionJobById,
@@ -9,6 +10,7 @@ import {
   listRecipeExtractionJobs,
   resumePausedRecipeExtractionJobs,
 } from '../lib/recipe-extraction-jobs.js'
+import { createRecipeExtractionWorker } from '../lib/recipe-extraction-worker.js'
 
 const VIDEO_HOSTS = new Set([
   'youtube.com', 'youtu.be',
@@ -129,6 +131,8 @@ function serializeRecipeExtractionJob(job) {
 
 export default async function recipes(app, opts) {
   const db = opts.db
+  const shouldStartExtractionWorker = opts.startExtractionWorker === true
+  const extractionWorkerPollIntervalMs = opts.extractionWorkerPollIntervalMs ?? 1000
 
   // --- Table ---
 
@@ -197,6 +201,22 @@ export default async function recipes(app, opts) {
     }
     reply.send(err)
   })
+
+  if (shouldStartExtractionWorker) {
+    const extractionWorker = createRecipeExtractionWorker({
+      db,
+      logger: app.log,
+      pollIntervalMs: extractionWorkerPollIntervalMs,
+      processClaimedJob(claimedJob) {
+        return processClaimedRecipeExtractionJob(db, claimedJob, { logger: app.log })
+      },
+    })
+    extractionWorker.start()
+    app.decorate('recipeExtractionWorker', extractionWorker)
+    app.addHook('onClose', async () => {
+      extractionWorker.stop()
+    })
+  }
 
   // ---------------------------------------------------------------------------
   // GET /recipes
