@@ -22,7 +22,7 @@
 import { describe, it, expect } from 'vitest'
 import { existsSync, readFileSync } from 'fs'
 import { resolve } from 'path'
-import { execSync } from 'child_process'
+import { spawnSync } from 'child_process'
 
 // ---------------------------------------------------------------------------
 // Constants — resolved once at module load time for all tests to share.
@@ -49,15 +49,11 @@ try {
 // ---------------------------------------------------------------------------
 
 function gitCheckIgnoreExitCode(relativePath) {
-  try {
-    execSync(`git check-ignore --quiet ${relativePath}`, {
-      cwd: PROJECT_ROOT,
-      stdio: 'pipe',
-    })
-    return 0
-  } catch (err) {
-    return err.status
-  }
+  const result = spawnSync('git', ['check-ignore', '--quiet', relativePath], {
+    cwd: PROJECT_ROOT,
+    stdio: 'pipe',
+  })
+  return result.status ?? 128
 }
 
 // ---------------------------------------------------------------------------
