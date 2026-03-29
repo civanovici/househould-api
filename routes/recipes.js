@@ -1,5 +1,15 @@
 import { rowToRecipe, scoreRecipesByIngredients, saveRecipe, slugify } from '../lib/recipes-utils.js'
 import { extractFromUrl } from '../lib/recipe-extractor.js'
+import { extractFromVideo } from '../lib/video-extractor.js'
+import { logExtractEvent, summarizeDraft, summarizeError } from '../lib/extract-logging.js'
+import { createQueuedRecipeExtractionJob, getRecipeExtractionJobStmts } from '../lib/recipe-extraction-jobs.js'
+
+const VIDEO_HOSTS = new Set([
+  'youtube.com', 'youtu.be',
+  'x.com', 'twitter.com',
+  'tiktok.com', 'instagram.com',
+  'vimeo.com', 'dailymotion.com',
+])
 
 // ---------------------------------------------------------------------------
 // Shared schema shapes
@@ -81,6 +91,8 @@ export default async function recipes(app, opts) {
       updated_at       TEXT NOT NULL
     )
   `)
+
+  getRecipeExtractionJobStmts(db)
 
   // --- Prepared statements (module-top-level of this plugin) ---
 
@@ -241,49 +253,35 @@ export default async function recipes(app, opts) {
   app.post('/recipes/extract', {
     schema: {
       tags: ['recipes'],
-      summary: 'Extract and save a recipe from a URL',
+      summary: 'Queue recipe extraction from a URL',
+      description: 'Creates or reuses a durable extraction job. Poll the job endpoints for progress and final output.',
       body: {
         type: 'object',
+        required: ['url'],
         properties: {
           url:        { type: 'string' },
-          sourceType: { type: 'string', enum: ['website', 'youtube'] },
+          sourceType: { type: 'string', enum: ['website', 'video'] },
+          persist:    { type: 'boolean', default: true },
         },
       },
       response: {
-        201: {
+        202: {
           type: 'object',
           properties: {
-            id:    { type: 'string' },
-            title: { type: 'string' },
-            titlu: { type: 'string' },
-            review: {
-              type: 'object',
-              properties: { status: { type: 'string' } },
-            },
-            metadata: {
-              type: 'object',
-              properties: {
-                sourceType:  { type: 'string' },
-                sourceUrl:   { type: 'string' },
-                extractor:   { type: 'string' },
-                extractedAt: { type: 'string' },
-              },
-            },
+            jobId:      { type: 'string' },
+            status:     { type: 'string' },
+            stage:      { type: 'string' },
+            progress:   { type: 'integer' },
+            url:        { type: 'string' },
+            sourceType: { type: 'string' },
+            persist:    { type: 'boolean' },
           },
         },
         400: ErrorSchema,
-        409: {
-          type: 'object',
-          properties: {
-            error:      { type: 'string' },
-            existingId: { type: 'string' },
-          },
-        },
-        422: ErrorSchema,
       },
     },
   }, async (req, reply) => {
-    const { url, sourceType: explicitType } = req.body ?? {}
+    const { url, sourceType: explicitType, persist = true } = req.body ?? {}
 
     // Validate URL presence and format
     if (!url) {
@@ -301,49 +299,47 @@ export default async function recipes(app, opts) {
     // Detect source type
     const hostname = parsedUrl.hostname.replace(/^www\./, '')
     const sourceType = explicitType ??
-      (['youtube.com', 'youtu.be'].includes(hostname) ? 'youtube' : 'website')
+      (VIDEO_HOSTS.has(hostname) ? 'video' : 'website')
 
-    // Duplicate detection — runs before the YouTube stub so a previously
-    // saved URL always returns 409 regardless of source type.
-    const existing = stmts.findBySourceUrl.get(url)
-    if (existing) {
-      return reply.code(409).send({ error: 'duplicate', existingId: existing.id })
-    }
+    logExtractEvent(req.log, 'info', 'recipes.extract.start', {
+      url,
+      hostname,
+      explicitSourceType: explicitType ?? null,
+      persist,
+      agent: req.agent ?? null,
+    }, 'recipe extraction started')
+    logExtractEvent(req.log, 'info', 'recipes.extract.source_detected', {
+      url,
+      hostname,
+      sourceType,
+      persist,
+    }, 'recipe extraction source detected')
 
-    // YouTube stub
-    if (sourceType === 'youtube') {
-      return reply.code(422).send({ error: 'extraction_failed', message: 'YouTube extraction is not yet supported.' })
-    }
+    const job = createQueuedRecipeExtractionJob(db, {
+      url,
+      sourceType,
+      persist,
+      agent: req.agent ?? null,
+    })
 
-    // Extract
-    const extraction = await extractFromUrl(url)
-    if (!extraction.ok) {
-      req.log.warn({ extractionError: extraction.error }, 'recipe extraction failed')
-      return reply.code(422).send({ error: 'extraction_failed', message: 'Could not extract recipe from this URL.' })
-    }
+    logExtractEvent(req.log, 'info', 'recipes.extract.job.enqueued', {
+      jobId: job.id,
+      sourceType,
+      url,
+      persist,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+    }, 'recipe extraction job queued')
 
-    // Save
-    let saved
-    try {
-      saved = saveRecipe(db, extraction.draft)
-    } catch (err) {
-      if (err.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' || err.code === 'SQLITE_CONSTRAINT') {
-        return reply.code(409).send({ error: 'duplicate', existingId: slugify(extraction.draft.title) })
-      }
-      throw err
-    }
-
-    return reply.code(201).send({
-      id:    saved.id,
-      title: saved.title,
-      titlu: saved.titlu,
-      review: { status: saved.review.status },
-      metadata: {
-        sourceType:  saved.metadata.sourceType,
-        sourceUrl:   saved.metadata.sourceUrl,
-        extractor:   saved.metadata.extractor,
-        extractedAt: saved.metadata.extractedAt,
-      },
+    return reply.code(202).send({
+      jobId: job.id,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+      url: job.originalUrl,
+      sourceType: job.sourceType,
+      persist: job.persist,
     })
   })
 
