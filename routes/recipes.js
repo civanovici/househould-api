@@ -2,7 +2,12 @@ import { rowToRecipe, scoreRecipesByIngredients, saveRecipe, slugify } from '../
 import { extractFromUrl } from '../lib/recipe-extractor.js'
 import { extractFromVideo } from '../lib/video-extractor.js'
 import { logExtractEvent, summarizeDraft, summarizeError } from '../lib/extract-logging.js'
-import { createQueuedRecipeExtractionJob, getRecipeExtractionJobStmts } from '../lib/recipe-extraction-jobs.js'
+import {
+  createQueuedRecipeExtractionJob,
+  getRecipeExtractionJobById,
+  getRecipeExtractionJobStmts,
+  listRecipeExtractionJobs,
+} from '../lib/recipe-extraction-jobs.js'
 
 const VIDEO_HOSTS = new Set([
   'youtube.com', 'youtu.be',
@@ -66,6 +71,55 @@ const ErrorSchema = {
     error:   { type: 'string' },
     message: { type: 'string' },
   },
+}
+
+const RecipeExtractionJob = {
+  type: 'object',
+  properties: {
+    id:            { type: 'string' },
+    url:           { type: 'string' },
+    normalizedUrl: { type: 'string' },
+    sourceType:    { type: 'string' },
+    persist:       { type: 'boolean' },
+    agent:         { type: ['string', 'null'] },
+    status:        { type: 'string' },
+    stage:         { type: 'string' },
+    progress:      { type: 'integer' },
+    attempts:      { type: 'integer' },
+    recipeId:      { type: ['string', 'null'] },
+    result:        { type: ['object', 'null'], additionalProperties: true },
+    error:         { type: ['object', 'null'], additionalProperties: true },
+    events:        { type: 'array', items: { type: 'object', additionalProperties: true } },
+    pauseReason:   { type: ['string', 'null'] },
+    createdAt:     { type: 'string' },
+    startedAt:     { type: ['string', 'null'] },
+    updatedAt:     { type: 'string' },
+    finishedAt:    { type: ['string', 'null'] },
+  },
+}
+
+function serializeRecipeExtractionJob(job) {
+  return {
+    id: job.id,
+    url: job.originalUrl,
+    normalizedUrl: job.normalizedUrl,
+    sourceType: job.sourceType,
+    persist: job.persist,
+    agent: job.agent,
+    status: job.status,
+    stage: job.stage,
+    progress: job.progress,
+    attempts: job.attempts,
+    recipeId: job.recipeId,
+    result: job.result,
+    error: job.error,
+    events: job.events,
+    pauseReason: job.pauseReason,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    updatedAt: job.updatedAt,
+    finishedAt: job.finishedAt,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +395,66 @@ export default async function recipes(app, opts) {
       sourceType: job.sourceType,
       persist: job.persist,
     })
+  })
+
+  app.get('/recipes/extract-jobs/:id', {
+    schema: {
+      tags: ['recipes'],
+      summary: 'Get recipe extraction job status',
+      description: 'Returns the current durable state, progress, result, and error details for one extraction job.',
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string' },
+        },
+      },
+      response: {
+        200: RecipeExtractionJob,
+        404: ErrorSchema,
+      },
+    },
+  }, async (req, reply) => {
+    const job = getRecipeExtractionJobById(db, req.params.id)
+    if (!job) {
+      return reply.code(404).send({ error: 'not_found', message: 'Recipe extraction job not found' })
+    }
+
+    return serializeRecipeExtractionJob(job)
+  })
+
+  app.get('/recipes/extract-jobs', {
+    schema: {
+      tags: ['recipes'],
+      summary: 'List recipe extraction jobs',
+      description: 'Lists extraction jobs for polling and operator visibility, with filters for status, source type, and agent.',
+      querystring: {
+        type: 'object',
+        properties: {
+          status:     { type: 'string' },
+          sourceType: { type: 'string', enum: ['website', 'video'] },
+          agent:      { type: 'string' },
+          limit:      { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+          offset:     { type: 'integer', minimum: 0, default: 0 },
+        },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            total:   { type: 'integer' },
+            results: { type: 'array', items: RecipeExtractionJob },
+          },
+        },
+      },
+    },
+  }, async (req) => {
+    const { status = null, sourceType = null, agent = null, limit = 20, offset = 0 } = req.query
+    const jobs = listRecipeExtractionJobs(db, { status, sourceType, agent, limit, offset })
+    return {
+      total: jobs.total,
+      results: jobs.results.map(serializeRecipeExtractionJob),
+    }
   })
 
   // ---------------------------------------------------------------------------
