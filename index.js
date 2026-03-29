@@ -107,6 +107,14 @@ app.addHook('onRequest', (req, reply, done) => {
   done()
 })
 
+// Bind agent name into the request logger for all authenticated requests
+app.addHook('onRequest', (req, _reply, done) => {
+  if (req.agent) {
+    req.log = req.log.child({ agent: req.agent })
+  }
+  done()
+})
+
 // --- Routes ---
 
 app.get('/health', {
