@@ -8,6 +8,7 @@ import shopping from './routes/shopping.js'
 import recipes from './routes/recipes.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+const LOG_DIR = join(__dirname, 'data', 'logs')
 const PORT = parseInt(process.env.PORT ?? '8400', 10)
 
 // token → agent name
@@ -29,7 +30,28 @@ db.pragma('foreign_keys = ON')
 
 // --- Server ---
 
-const app = Fastify({ logger: true })
+const app = Fastify({
+  logger: {
+    level: process.env.LOG_LEVEL ?? 'info',
+    transport: {
+      targets: [
+        {
+          target: 'pino/file',
+          options: { destination: 1 },
+        },
+        {
+          target: 'pino-roll',
+          options: {
+            file: join(LOG_DIR, 'api.log'),
+            frequency: 'daily',
+            limit: { count: 7 },
+            mkdir: true,
+          },
+        },
+      ],
+    },
+  },
+})
 
 await app.register(swagger, {
   openapi: {
