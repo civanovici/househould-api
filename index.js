@@ -115,6 +115,12 @@ app.addHook('onRequest', (req, _reply, done) => {
   done()
 })
 
+// Log unhandled errors with enriched request context
+app.addHook('onError', (req, _reply, error, done) => {
+  req.log.error({ err: error, url: req.url, method: req.method }, 'unhandled error')
+  done()
+})
+
 // --- Routes ---
 
 app.get('/health', {
