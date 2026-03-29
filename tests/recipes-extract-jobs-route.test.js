@@ -79,7 +79,13 @@ describe('recipes extraction job read endpoints', () => {
       recipeId: null,
       result: null,
       error: null,
-      events: [],
+      events: [
+        expect.objectContaining({
+          event: 'recipes.extract.job.queued',
+          stage: 'queued',
+          progress: 0,
+        }),
+      ],
       pauseReason: null,
       createdAt: expect.any(String),
       startedAt: null,

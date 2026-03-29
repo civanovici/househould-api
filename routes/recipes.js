@@ -7,6 +7,7 @@ import {
   getRecipeExtractionJobById,
   getRecipeExtractionJobStmts,
   listRecipeExtractionJobs,
+  resumePausedRecipeExtractionJobs,
 } from '../lib/recipe-extraction-jobs.js'
 
 const VIDEO_HOSTS = new Set([
@@ -455,6 +456,25 @@ export default async function recipes(app, opts) {
       total: jobs.total,
       results: jobs.results.map(serializeRecipeExtractionJob),
     }
+  })
+
+  app.post('/recipes/extract-jobs/resume-paused', {
+    schema: {
+      tags: ['recipes'],
+      summary: 'Resume paused recipe extraction jobs',
+      description: 'Requeues paused extraction jobs so the background worker can try them again when dependencies are healthy.',
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            resumed: { type: 'integer' },
+          },
+        },
+      },
+    },
+  }, async () => {
+    const resumed = resumePausedRecipeExtractionJobs(db)
+    return { resumed }
   })
 
   // ---------------------------------------------------------------------------
