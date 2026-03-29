@@ -97,7 +97,7 @@ await app.register(recipes, { db })
 // Auth — skip /health and /docs/*
 app.addHook('onRequest', (req, reply, done) => {
   if (req.url === '/health' || req.url.startsWith('/docs')) return done()
-  const token = (req.headers['authorization'] ?? '').replace('Bearer ', '')
+  const token = (req.headers['authorization'] ?? '').replace(/^Bearer\s+/, '')
   const agent = TOKENS[token]
   if (!agent) {
     reply.code(401).send({ error: 'Unauthorized' })
