@@ -83,4 +83,42 @@ describe('recipe extraction worker lifecycle', () => {
     const claimed = await worker.runOnce()
     expect(claimed).toBeNull()
   })
+
+  it('can claim and process a job when a processor callback is configured', async () => {
+    worker = createRecipeExtractionWorker({
+      db,
+      logger: {
+        info() {},
+        warn() {},
+        error() {},
+      },
+      async processClaimedJob(claimedJob) {
+        db.prepare(`
+          UPDATE recipe_extraction_jobs
+          SET status = 'finished',
+              stage = 'finished',
+              progress = 100,
+              updated_at = ?,
+              finished_at = ?
+          WHERE id = ?
+        `).run(new Date().toISOString(), new Date().toISOString(), claimedJob.id)
+        return getRecipeExtractionJobById(db, claimedJob.id)
+      },
+    })
+
+    const queued = createQueuedRecipeExtractionJob(db, {
+      url: 'https://example.com/processed',
+      sourceType: 'website',
+      persist: true,
+    })
+
+    const processed = await worker.drainOnce()
+
+    expect(processed).toMatchObject({
+      id: queued.id,
+      status: 'finished',
+      stage: 'finished',
+      progress: 100,
+    })
+  })
 })
