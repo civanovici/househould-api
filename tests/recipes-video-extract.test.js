@@ -369,6 +369,27 @@ describe('transcriptToRecipeDraft — ingredient recognition', () => {
     expect(result.ok).toBe(true)
     expect(result.draft.ingredients.length).toBeGreaterThanOrEqual(1)
   })
+
+  it('accepts spoken ingredient lists without quantities when steps are also present', () => {
+    const text = [
+      'Mediterranean chopped salad',
+      'Extra virgin olive oil, lemon zest and juice, dried oregano, dijon mustard, honey, salt, and pepper.',
+      'Whisk it all up.',
+      'Then toss in your chickpeas.',
+      'Add tomatoes, cucumber, shallot, olives, and feta.',
+      'Boil eggs and give it a good toss before serving.',
+    ].join('\n')
+
+    const result = transcriptToRecipeDraft(text, 'https://example.com', 'video-captions-v1')
+
+    expect(result.ok).toBe(true)
+    expect(result.draft.title).toBe('Mediterranean chopped salad')
+    expect(result.draft.ingredients).toContain('Extra virgin olive oil')
+    expect(result.draft.ingredients).toContain('lemon zest and juice')
+    expect(result.draft.steps.length).toBeGreaterThanOrEqual(3)
+    expect(result.draft.review.confidence).toBe('low')
+    expect(result.draft.review.lowConfidenceFields).toContain('ingredients')
+  })
 })
 
 describe('transcriptToRecipeDraft — step recognition', () => {
@@ -456,6 +477,19 @@ describe('transcriptToRecipeDraft — ok=false cases', () => {
 
   it('returns ok=false for whitespace-only text', () => {
     const result = transcriptToRecipeDraft('   \n  \t  \n  ', 'https://example.com', 'video-captions-v1')
+
+    expect(result.ok).toBe(false)
+  })
+
+  it('returns ok=false for conversational narration without recipe ingredients', () => {
+    const text = [
+      'Come with me while I go shopping.',
+      'This neighborhood has the best market.',
+      'I love filming these short videos for you.',
+      'Let me know what you want to see next time.',
+    ].join('\n')
+
+    const result = transcriptToRecipeDraft(text, 'https://example.com', 'video-captions-v1')
 
     expect(result.ok).toBe(false)
   })

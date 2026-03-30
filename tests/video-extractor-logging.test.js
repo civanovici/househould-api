@@ -83,6 +83,57 @@ describe('extractFromVideo logging', () => {
     expect(logger.entries.some((entry) => entry.obj?.event === 'recipes.extract.video.captions.draft_ok')).toBe(true)
   })
 
+  it('logs caption draft quality signals when accepting a low-confidence prose transcript', async () => {
+    const tmpDir = '/tmp/vid-12345678'
+    spawnMock.mockImplementation((_cmd, args) => successfulProcess(() => {
+      const outputPattern = args[args.length - 1]
+      mkdirSync(tmpDir, { recursive: true })
+      writeFileSync(outputPattern.replace('%(id)s.%(ext)s', 'abc.en.vtt'), [
+        'WEBVTT',
+        '',
+        '00:00:00.000 --> 00:00:02.000',
+        'Mediterranean chopped salad',
+        '',
+        '00:00:02.000 --> 00:00:04.000',
+        'Olive oil, lemon, oregano, honey, salt, and pepper.',
+        '',
+        '00:00:04.000 --> 00:00:06.000',
+        'Whisk it up and toss in chickpeas.',
+      ].join('\n'))
+    }))
+    transcriptToRecipeDraft.mockReturnValue({
+      ok: true,
+      draft: {
+        title: 'Mediterranean chopped salad',
+        ingredients: ['Olive oil', 'lemon', 'oregano', 'honey', 'salt', 'pepper'],
+        steps: ['Whisk it up.', 'Toss in chickpeas.'],
+        metadata: { extractor: 'video-captions-v1' },
+        review: { confidence: 'low', lowConfidenceFields: ['ingredients'] },
+      },
+      evaluation: {
+        score: 0.64,
+        signals: {
+          titleFound: true,
+          ingredientCount: 6,
+          stepCount: 2,
+          quantifiedIngredients: 0,
+        },
+      },
+    })
+    const logger = makeLogger()
+
+    const result = await extractFromVideo('https://youtu.be/test', { logger })
+
+    expect(result.ok).toBe(true)
+    const draftOk = logger.entries.find((entry) => entry.obj?.event === 'recipes.extract.video.captions.draft_ok')
+    expect(draftOk.obj.score).toBe(0.64)
+    expect(draftOk.obj.signals).toMatchObject({
+      titleFound: true,
+      ingredientCount: 6,
+      quantifiedIngredients: 0,
+    })
+  })
+
   it('logs final failure after all tiers are exhausted', async () => {
     spawnMock.mockImplementation(() => successfulProcess())
     transcriptToRecipeDraft.mockReturnValue({ ok: false })
