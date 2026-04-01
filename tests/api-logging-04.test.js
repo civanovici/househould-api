@@ -1,16 +1,14 @@
 /**
  * Tests for task api-logging-04
  *
- * Spec: Add a second onRequest hook in index.js that binds the authenticated
- * agent name into every request's Pino child logger so all downstream log
- * lines include "agent".
+ * Spec: Bind the authenticated agent name into request logs without duplicating
+ * the field in downstream entries.
  *
  * Acceptance criteria checked here:
- *   - index.js contains a req.log = req.log.child(...) assignment
- *   - The child call binds the agent field: req.log.child({ agent: ...})
- *   - The assignment is guarded by if (req.agent)
- *   - At least two app.addHook('onRequest', ...) registrations exist
- *   - The child-logger hook appears after the auth hook (TOKENS[token]) in source
+ *   - index.js contains a childLoggerFactory
+ *   - childLoggerFactory uses getAgentLoggerBindings(...)
+ *   - index.js no longer contains req.log = req.log.child(...) rebinding
+ *   - only the auth onRequest hook remains
  */
 
 import { describe, it, expect } from 'vitest'
@@ -27,34 +25,25 @@ try {
   src = null
 }
 
-describe('index.js — child-logger hook exists', () => {
-  it('source contains req.log.child call', () => {
-    expect(src).toMatch(/req\.log\s*=\s*req\.log\.child\s*\(/)
+describe('index.js — child logger factory exists', () => {
+  it('source contains childLoggerFactory', () => {
+    expect(src).toMatch(/childLoggerFactory\s*\(/)
   })
 
-  it('child call binds the agent field', () => {
-    expect(src).toMatch(/req\.log\.child\s*\(\s*\{\s*agent\s*:/)
-  })
-})
-
-describe('index.js — child-logger hook is guarded', () => {
-  it('assignment is inside an if (req.agent) guard', () => {
-    expect(src).toMatch(/if\s*\(\s*req\.agent\s*\)/)
+  it('factory uses getAgentLoggerBindings', () => {
+    expect(src).toMatch(/getAgentLoggerBindings\s*\(/)
   })
 })
 
-describe('index.js — child-logger hook registration', () => {
-  it('a second addHook onRequest is registered', () => {
+describe('index.js — duplicate agent rebinding is removed', () => {
+  it('does not reassign req.log via req.log.child', () => {
+    expect(src).not.toMatch(/req\.log\s*=\s*req\.log\.child\s*\(/)
+  })
+})
+
+describe('index.js — onRequest hook count', () => {
+  it('keeps only one onRequest hook for auth', () => {
     const matches = src?.match(/app\.addHook\s*\(\s*['"]onRequest['"]/g) ?? []
-    expect(matches.length).toBeGreaterThanOrEqual(2)
-  })
-})
-
-describe('index.js — child-logger hook order', () => {
-  it('child-logger hook appears after the auth hook in source', () => {
-    const authIdx = src?.indexOf('TOKENS[token]') ?? -1
-    const childIdx = src?.indexOf('req.log.child') ?? -1
-    expect(authIdx).toBeGreaterThan(-1)
-    expect(childIdx).toBeGreaterThan(authIdx)
+    expect(matches.length).toBe(1)
   })
 })

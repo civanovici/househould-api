@@ -6,10 +6,15 @@ import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import shopping from './routes/shopping.js'
 import recipes from './routes/recipes.js'
-import { ensureActiveLogAlias, getAgentLoggerBindings } from './lib/logging.js'
+import {
+  createLoggerOptions,
+  ensureActiveLogAlias,
+  getAgentLoggerBindings,
+  resolveLogDir,
+} from './lib/logging.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const LOG_DIR = join(__dirname, 'data', 'logs')
+const LOG_DIR = resolveLogDir(process.env)
 const PORT = parseInt(process.env.PORT ?? '8400', 10)
 
 ensureActiveLogAlias(LOG_DIR)
@@ -40,27 +45,7 @@ const app = Fastify({
       ...getAgentLoggerBindings(rawReq.headers.authorization, TOKENS),
     }, opts)
   },
-  logger: {
-    level: process.env.LOG_LEVEL ?? 'info',
-    transport: {
-      targets: [
-        {
-          target: 'pino/file',
-          options: { destination: 1 },
-        },
-        {
-          target: 'pino-roll',
-          options: {
-            file: join(LOG_DIR, 'api.log'),
-            frequency: 'daily',
-            limit: { count: 7 },
-            mkdir: true,
-            symlink: true,
-          },
-        },
-      ],
-    },
-  },
+  logger: createLoggerOptions(LOG_DIR, process.env),
 })
 
 await app.register(swagger, {
@@ -114,14 +99,6 @@ app.addHook('onRequest', (req, reply, done) => {
     return
   }
   req.agent = agent
-  done()
-})
-
-// Bind agent name into the request logger for all authenticated requests
-app.addHook('onRequest', (req, _reply, done) => {
-  if (req.agent) {
-    req.log = req.log.child({ agent: req.agent })
-  }
   done()
 })
 

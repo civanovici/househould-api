@@ -13,7 +13,7 @@
  *   - method: req.method is included in the log call
  *   - The message string 'unhandled error' is present
  *   - The hook calls done() at the end
- *   - The onError hook appears after both onRequest hooks in source
+ *   - The onError hook appears after the auth onRequest hook in source
  */
 
 import { describe, it, expect } from 'vitest'
@@ -71,11 +71,10 @@ describe('index.js — onError hook calls done()', () => {
 })
 
 describe('index.js — onError hook position', () => {
-  it('onError hook appears after the second onRequest hook in source', () => {
-    // The child-logger onRequest hook contains req.log.child; onError must follow it
-    const childLoggerIdx = src?.indexOf('req.log.child') ?? -1
+  it('onError hook appears after the auth onRequest hook in source', () => {
+    const authHookIdx = src?.indexOf("addHook('onRequest'") ?? src?.indexOf('addHook("onRequest"') ?? -1
     const onErrorIdx = src?.indexOf("addHook('onError'") ?? src?.indexOf('addHook("onError"') ?? -1
-    expect(childLoggerIdx).toBeGreaterThan(-1)
-    expect(onErrorIdx).toBeGreaterThan(childLoggerIdx)
+    expect(authHookIdx).toBeGreaterThan(-1)
+    expect(onErrorIdx).toBeGreaterThan(authHookIdx)
   })
 })

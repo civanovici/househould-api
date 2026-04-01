@@ -3,7 +3,12 @@ import { mkdtempSync, lstatSync, readlinkSync, symlinkSync, writeFileSync, rmSyn
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { ensureActiveLogAlias, getAgentLoggerBindings } from '../lib/logging.js'
+import {
+  createLoggerOptions,
+  ensureActiveLogAlias,
+  getAgentLoggerBindings,
+  resolveLogDir,
+} from '../lib/logging.js'
 
 let tempDirs = []
 
@@ -53,5 +58,46 @@ describe('getAgentLoggerBindings', () => {
     expect(getAgentLoggerBindings('Bearer no-match', {
       'token-mira': 'mira',
     })).toEqual({})
+  })
+})
+
+describe('resolveLogDir', () => {
+  it('uses the canonical live service path by default', () => {
+    expect(resolveLogDir({})).toBe('/home/orin/household-api/data/logs')
+  })
+
+  it('allows LOG_DIR to override the canonical path', () => {
+    expect(resolveLogDir({ LOG_DIR: '/tmp/custom-logs' })).toBe('/tmp/custom-logs')
+  })
+})
+
+describe('createLoggerOptions', () => {
+  it('uses ISO timestamps and string log levels for human-readable logs', () => {
+    const options = createLoggerOptions('/tmp/logs', { LOG_LEVEL: 'warn' })
+
+    expect(options.level).toBe('warn')
+    expect(options.base).toBeNull()
+    expect(options.formatters.level('info')).toEqual({ level: 'info' })
+    expect(options.timestamp()).toMatch(/^,"timestamp":"\d{4}-\d{2}-\d{2}T/)
+  })
+
+  it('writes to stdout and the rolling api log file', () => {
+    const options = createLoggerOptions('/tmp/logs', {})
+
+    expect(options.transport.targets).toHaveLength(2)
+    expect(options.transport.targets[0]).toEqual({
+      target: 'pino/file',
+      options: { destination: 1 },
+    })
+    expect(options.transport.targets[1]).toEqual({
+      target: 'pino-roll',
+      options: {
+        file: '/tmp/logs/api.log',
+        frequency: 'daily',
+        limit: { count: 7 },
+        mkdir: true,
+        symlink: true,
+      },
+    })
   })
 })
